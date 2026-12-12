@@ -252,28 +252,20 @@ class KeychainManager:
         # Create fresh generic-password with -A (allow any app) and trusted binaries
         agy_bin = shutil.which("agy") or "/opt/homebrew/bin/agy"
         python_bin = sys.executable or "/opt/homebrew/bin/python3"
-        # Build command without password in argv (CWE-214 mitigation)
-        cmd = [
-            "security", "add-generic-password",
-            "-a", KEYCHAIN_ACCOUNT,
-            "-s", KEYCHAIN_SERVICE,
-            "-w",
-            "-U",
-            "-A",
-            "-T", "/usr/bin/security"
-        ]
-        if Path(agy_bin).exists():
-            cmd.extend(["-T", agy_bin])
-        if Path(python_bin).exists():
-            cmd.extend(["-T", python_bin])
-
-        # Pass secret via stdin pipe — never appears in ps aux / /proc/*/cmdline
+        # The secret stays out of argv (CWE-214) by sending the whole command to `security -i` on stdin.
+        # `-w` followed by another flag makes security take that flag as the password: since v0.6.0 every
+        # switch stored the literal "-U" and agy logged "invalid character 'U' in numeric literal".
+        args = ["add-generic-password", "-a", KEYCHAIN_ACCOUNT, "-s", KEYCHAIN_SERVICE,
+                "-w", f'"{raw_password}"', "-U", "-A", "-T", "/usr/bin/security"]
+        for b in (agy_bin, python_bin):
+            if Path(b).exists():
+                args += ["-T", f'"{b}"']
         res = subprocess.run(
-            cmd, input=raw_password + "\n",
+            ["security", "-i"], input=" ".join(args) + "\n",
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
-        if res.returncode != 0:
-            raise RuntimeError(f"Keychain update failed: {res.stderr.strip()}")
+        if res.returncode != 0 or cls.get_raw_password() != raw_password:
+            raise RuntimeError(f"Keychain update failed: {res.stderr.strip() or 'stored value does not match'}")
 
 # ── Token Utilities & Offline Parsing ────────────────────────────────────────
 def token_fingerprint(token_str: str) -> str:
